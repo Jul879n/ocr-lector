@@ -1,0 +1,52 @@
+{
+  "name": "@jul879n/ocr-lector",
+  "version": "0.2.0",
+  "description": "Handwritten quantity reader for packing sheets: a small CTC-CNN (int8 weights, ~316 KB) that runs 100% locally in the browser and returns a confidence per value.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./advanced": "./reader.js",
+    "./worker.js": "./worker.js",
+    "./model.json": "./model.json",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "model.js",
+    "model.json",
+    "reader.js",
+    "worker.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "ocr",
+    "handwriting",
+    "digits",
+    "ctc",
+    "browser",
+    "packing-sheet",
+    "confidence"
+  ],
+  "license": "MIT",
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "module": "./index.js",
+  "types": "./index.d.ts",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jul879n/ocr-lector.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Jul879n/ocr-lector/issues"
+  },
+  "homepage": "https://github.com/Jul879n/ocr-lector#readme",
+  "author": "jul879n"
+}
