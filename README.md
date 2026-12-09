@@ -1,5 +1,7 @@
 # @jul879n/ocr-lector
 
+[![npm](https://img.shields.io/npm/v/@jul879n/ocr-lector.svg)](https://www.npmjs.com/package/@jul879n/ocr-lector) [![license](https://img.shields.io/npm/l/@jul879n/ocr-lector.svg)](LICENSE)
+
 Reads handwritten quantities from photos of packing sheets, 100 % in the browser (no server, no network). A small CTC-CNN trained only on synthetic data, bundled in the package (~316 KB). Every value comes with a confidence so your UI can flag what a person should double-check.
 
 ```sh
