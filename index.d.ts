@@ -31,10 +31,12 @@ export interface Sheet {
   cells: Cell[];
   [k: string]: unknown;
 }
+/** A sheet found in a photo: `corners` (TL, TR, BR, BL of the table) and `photo` size are in decoded-photo pixels. */
+export interface LocatedSheet extends Sheet { corners: number[][]; photo: { width: number; height: number }; }
 /** 4 esquinas de la celda: arriba-izquierda, arriba-derecha, abajo-derecha, abajo-izquierda, en px de la imagen. */
 export type Quad = [number, number][];
 export interface NumberRead { valor: string; conf: number; margen: number | null; nivel: Nivel; revisar: 0 | 1; }
-export interface Reader { read(source: Source, opts?: { corners?: number[][]; located?: unknown }): Promise<Sheet>; readNumber(source: Source, quad: Quad, opts?: { width?: number; /** Allow ',', '.' and '-'. Needs a model that learned them. */ decimals?: boolean }): Promise<NumberRead>; decode(source: Source): Promise<unknown>; dispose(): void; }
+export interface Reader { /** Reads every sheet in the photo, including rotated ones. */ readSheets(source: Source): Promise<LocatedSheet[]>; read(source: Source, opts?: { corners?: number[][]; located?: unknown }): Promise<Sheet>; readNumber(source: Source, quad: Quad, opts?: { width?: number; /** Allow ',', '.' and '-'. Needs a model that learned them. */ decimals?: boolean }): Promise<NumberRead>; decode(source: Source): Promise<unknown>; dispose(): void; }
 /** idleMs: sin uso por este tiempo se liberan workers y modelo (por defecto 60000; 0 = nunca). */
 export function createReader(opts?: {
   workers?: number;
@@ -55,6 +57,7 @@ export interface Model {
   [layer: string]: unknown;
 }
 export function readSheet(source: Source, opts?: { corners?: number[][] }): Promise<Sheet>;
+export function readSheets(source: Source): Promise<LocatedSheet[]>;
 export function decode(source: Source): Promise<unknown>;
 export function readNumber(source: Source, quad: Quad, opts?: { width?: number; decimals?: boolean }): Promise<NumberRead>;
 export interface Umbral { ok: number; margen: number; }

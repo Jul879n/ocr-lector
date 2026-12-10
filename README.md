@@ -60,6 +60,15 @@ Every model ships with its own confidence thresholds (`model.conf`).
 - `hojaDudosa`: the whole sheet is unreliable (badly located or totals that do not add up) — ask for a new photo.
 - Thresholds are exported as `CONF`, per group: `qty`, `total`, `wide`.
 
+## Several sheets in one photo
+
+```js
+const sheets = await reader.readSheets(file); // every sheet found, rotated ones included
+for (const s of sheets) console.log(s.orden, s.corners, s.hojaDudosa);
+```
+
+Each result is a normal sheet plus `corners` (the table, TL-TR-BR-BL) and `photo` (`width`, `height`), both in decoded-photo pixels. Check `hojaDudosa`: a badly located sheet is flagged there.
+
 ## Single numbers
 
 ```js

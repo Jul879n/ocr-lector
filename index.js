@@ -1,6 +1,7 @@
 // @jul879n/ocr-lector — API simple. Lo avanzado (geometría, celdas sueltas) está en "@jul879n/ocr-lector/advanced".
 import { toGray, detectTable, readSheetParallel, readPrepared, loadModel, loadWasm, netForward, decodeLogits, cropQuad, merge, nivelOf } from "./reader.js";
 import { createPool } from "./pool.js";
+import { prepareSheets } from "./sheets.js";
 import accurate from "./models/accurate.js";
 
 const MAX_SIDE = 2400; // lado mayor con el que se trabaja (las fotos más grandes se reducen)
@@ -63,6 +64,23 @@ export function createReader(opts = {}) {
         return readPrepared(p, await p.prepare(image, o.corners, own));
       });
     },
+    /** Lee todas las hojas de una foto (giradas incluidas). Cada una trae `corners` y `photo`, en px de la foto decodificada. */
+    readSheets(source) {
+      return use(async () => {
+        let found, photo;
+        if (source?.gray?.g) { // ya decodificada
+          photo = { width: source.width, height: source.height };
+          found = prepareSheets(source.gray);
+        } else {
+          const { image, own } = await pixels(source);
+          photo = { width: image.width, height: image.height };
+          found = await getPool().prepare(image, undefined, own, true);
+        }
+        const sheets = [];
+        for (const { corners, prep } of found) sheets.push({ ...(await readPrepared(getPool(), prep)), corners, photo });
+        return sheets;
+      });
+    },
     /** Lee un número suelto. `quad`: 4 esquinas de la celda (TL, TR, BR, BL) en px de la imagen original. */
     readNumber(source, quad, { width = 96, decimals = false } = {}) { return use(async () => {
       const d = await decode(source), q = quad?.map(([x, y]) => [x * (d.scale ?? 1), y * (d.scale ?? 1)]);
@@ -81,6 +99,8 @@ export function createReader(opts = {}) {
 let shared = null;
 /** Lee una hoja con un lector compartido. */
 export function readSheet(source, opts) { return (shared ||= createReader()).read(source, opts); }
+/** Lee todas las hojas de una foto con el lector compartido. */
+export function readSheets(source) { return (shared ||= createReader()).readSheets(source); }
 /** Lee un número suelto con el lector compartido. */
 export function readNumber(source, quad, opts) { return (shared ||= createReader()).readNumber(source, quad, opts); }
 export { CONF } from "./reader.js";

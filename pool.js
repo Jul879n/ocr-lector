@@ -13,7 +13,7 @@ export function createPool(modelJson, n = Math.max(1, Math.min(maxWorkers(), (gl
     size: n,
     conf: modelJson.conf, // umbrales del modelo (undefined = los de reader.js)
     /** Gris + detección + recortes en un worker. `image`: ImageData; `own`: su buffer se puede transferir. */
-    prepare(image, corners, own) {
+    prepare(image, corners, own, multi) { // multi: todas las hojas -> [{corners, prep}]
       const w = ws[0], id = ++seq;
       return new Promise((resolve, reject) => {
         const h = (e) => {
@@ -22,7 +22,7 @@ export function createPool(modelJson, n = Math.max(1, Math.min(maxWorkers(), (gl
           e.data.error ? reject(new Error(e.data.error)) : resolve(e.data.prep);
         };
         w.addEventListener("message", h);
-        w.postMessage({ id, image: { data: image.data, width: image.width, height: image.height }, corners }, own ? [image.data.buffer] : []);
+        w.postMessage({ id, image: { data: image.data, width: image.width, height: image.height }, corners, multi }, own ? [image.data.buffer] : []);
       });
     },
     infer(crops) {
