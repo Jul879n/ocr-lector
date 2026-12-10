@@ -687,7 +687,9 @@ export function finishSheet({ rect, G, items, loc, ms }, results, conf) {
   const cajasCell = read(13, "cajas"), kC = num(cajasCell.text);
   let nBoxes = 0;
   for (let r = 1; r <= 12; r++) if (hasData(r)) nBoxes = r;
-  if (circled.length && circled.every((r, i) => r === i + 1)) nBoxes = circled.length;
+  // Los círculos nunca agregan cajas más allá de la última fila con datos (en algunas fotos la tinta de los
+  // números impresos parece círculo y daría cajas vacías).
+  if (circled.length && circled.every((r, i) => r === i + 1)) nBoxes = Math.min(circled.length, nBoxes);
   else if (kC >= 1 && kC <= 12 && kC < nBoxes && Array.from({ length: kC }, (_, i) => hasData(i + 1)).every(Boolean)) nBoxes = kC;
   if (loc?.nBoxes != null) nBoxes = loc.nBoxes; // localizador: última fila ocupada o con número encerrado
   const q = qAll.slice(0, nBoxes), rowT = tAll.slice(0, nBoxes);
