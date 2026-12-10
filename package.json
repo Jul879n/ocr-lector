@@ -1,6 +1,6 @@
 {
   "name": "@jul879n/ocr-lector",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Handwritten quantity reader for packing sheets: a small CTC-CNN (int8 weights, ~316 KB) that runs 100% locally in the browser and returns a confidence per value.",
   "type": "module",
   "main": "./index.js",

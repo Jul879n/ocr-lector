@@ -48,6 +48,7 @@ export function orient(gray, corners) {
 }
 
 const MIN_SCORE = 20; // calce mínimo para aceptar una hoja (calibrado con /tmp/ocr-run/robust.mjs: hojas reales ≥ 80)
+const GOOD_SCORE = 80; // bajo esto la ubicación es sospechosa y se busca una mejor
 
 // Zonas con rejilla (componentes de tinta grandes) en una versión de 500 px: barato, una sola pasada.
 function blobs(gray) {
@@ -91,13 +92,20 @@ function subGray(gray, [x0, y0, x1, y1]) {
 
 // -> [{corners, score, rot}], hojas ordenadas de arriba abajo y de izquierda a derecha.
 // La hoja principal sale de detectTable sobre la foto completa; las demás, de zonas con rejilla grandes
-// que no se superponen con las ya encontradas (detectTable solo sobre ese recorte).
+// que no se superponen con las ya encontradas (detectTable solo sobre ese recorte). Si hay varias hojas o alguna
+// calza mal, se busca además por franjas (mitades y tercios): un cambio de fondo entre hojas puede confundir a
+// la detección. De las que se superponen gana la que mejor calza.
 export function findSheets(gray, max = 6) {
   const found = [];
+  const same = (a, b) => { const x = bboxOf(a.corners), y = bboxOf(b.corners); return overlap(x, y) > 0.5 * Math.min(area(x), area(y)); };
   const accept = (corners) => {
-    const o = orient(gray, corners), bb = bboxOf(corners);
-    const dup = found.some((f) => { const fb = bboxOf(f.corners); return overlap(fb, bb) > 0.5 * Math.min(area(fb), area(bb)); }); // misma hoja
-    if (o.score >= MIN_SCORE && !dup) found.push(o);
+    const o = orient(gray, corners);
+    if (o.score >= MIN_SCORE) found.push(o);
+  };
+  const search = (box) => {
+    const { gray: sub, dx, dy } = subGray(gray, box);
+    let d; try { d = detectTable(sub); } catch { return; }
+    if (d?.corners) accept(d.corners.map(([x, y]) => [x + dx, y + dy]));
   };
   let first;
   try { first = detectTable(gray); } catch { return []; }
@@ -110,12 +118,19 @@ export function findSheets(gray, max = 6) {
     if (found.length >= max) break;
     if (taken().some((t) => overlap(t, b.box) > area(b.box) * 0.3)) continue;
     const bw = b.box[2] - b.box[0], bh = b.box[3] - b.box[1];
-    const { gray: sub, dx, dy } = subGray(gray, [b.box[0] - bw * 0.15, b.box[1] - bh * 0.35, b.box[2] + bw * 0.15, b.box[3] + bh * 0.15]);
-    let d; try { d = detectTable(sub); } catch { continue; }
-    if (d?.corners) accept(d.corners.map(([x, y]) => [x + dx, y + dy]));
+    search([b.box[0] - bw * 0.15, b.box[1] - bh * 0.35, b.box[2] + bw * 0.15, b.box[3] + bh * 0.15]);
   }
+  if (found.length !== 1 || found[0].score < GOOD_SCORE) {
+    const wide = gray.w >= gray.h;
+    for (const n of [2, 3]) for (let k = 0; k < n; k++) {
+      const a = (k / n) * (wide ? gray.w : gray.h), z = ((k + 1) / n) * (wide ? gray.w : gray.h);
+      search(wide ? [a, 0, z, gray.h] : [0, a, gray.w, z]);
+    }
+  }
+  const best = [];
+  for (const f of found.sort((a, b) => b.score - a.score)) if (best.length < max && !best.some((g) => same(f, g))) best.push(f);
   const ctr = (s) => s.corners.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4], [0, 0]);
-  return found.sort((a, b) => { const [ax, ay] = ctr(a), [bx, by] = ctr(b); return Math.abs(ay - by) > gray.h * 0.2 ? ay - by : ax - bx; });
+  return best.sort((a, b) => { const [ax, ay] = ctr(a), [bx, by] = ctr(b); return Math.abs(ay - by) > gray.h * 0.2 ? ay - by : ax - bx; });
 }
 
 // Todas las hojas de la foto, ya recortadas. Si ninguna calza lo suficiente, se intenta con la detección simple.
