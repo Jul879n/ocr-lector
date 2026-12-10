@@ -1,6 +1,6 @@
 {
   "name": "@jul879n/ocr-lector",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Handwritten quantity reader for packing sheets: a small CTC-CNN (int8 weights, ~316 KB) that runs 100% locally in the browser and returns a confidence per value.",
   "type": "module",
   "main": "./index.js",
@@ -9,20 +9,27 @@
       "types": "./index.d.ts",
       "default": "./index.js"
     },
-    "./advanced": "./reader.js",
+    "./advanced": "./advanced.js",
     "./worker.js": "./worker.js",
     "./model.json": "./model.json",
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./models/*": {
+      "types": "./models/*.d.ts",
+      "default": "./models/*.js"
+    }
   },
   "files": [
     "index.js",
     "index.d.ts",
-    "model.js",
     "model.json",
     "reader.js",
+    "pool.js",
+    "advanced.js",
     "worker.js",
+    "wasm.js",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "models"
   ],
   "keywords": [
     "ocr",

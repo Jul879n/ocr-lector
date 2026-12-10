@@ -13,10 +13,12 @@ import { readSheet } from "@jul879n/ocr-lector";
 
 const sheet = await readSheet(file);   // File, Blob, URL, <img>, <canvas>, ImageBitmap or ImageData
 console.log(sheet.boxes);              // [{ lpn, total, qty: { "6": "9", "8": "12", … } }]
-console.log(sheet.aRevisar);           // cells a person should review: row, col, text, conf, motivo
+console.log(sheet.aRevisar);           // cells a person should review: fila, col, texto, conf, nivel, motivo
 ```
 
-Reading several photos? Reuse a reader (it keeps the workers and the model in memory):
+All heavy work runs in Web Workers, so the page stays responsive (at most 4 workers on touch devices, 8 elsewhere).
+
+Reading several photos? Reuse a reader (it keeps the workers and the model in memory, and frees them after 60 s idle; `createReader({ idleMs: 0 })` keeps them):
 
 ```js
 import { createReader } from "@jul879n/ocr-lector";
@@ -28,16 +30,48 @@ reader.dispose();
 
 TypeScript types are included.
 
+## Choosing a model
+
+Each action can use its own model. Only the models you import end up in your bundle.
+
+```js
+import { createReader } from "@jul879n/ocr-lector";
+import accurate from "@jul879n/ocr-lector/models/accurate";
+
+const reader = createReader({
+  sheetModel: accurate,  // used by reader.read()
+  numberModel: accurate, // used by reader.readNumber()
+});
+console.log(accurate.name, accurate.sizeKB, accurate.description);
+```
+
+| Model | Size | What it is for |
+|---|---|---|
+| `accurate` (default) | ~316 KB | Best accuracy; thresholds calibrated so that `ok` values are reliable. |
+
+Every model ships with its own confidence thresholds (`model.conf`).
+
 ## Result
 
 - `orden`, `boxes[]` (`lpn`, `total`, `qty` per size), `totals`, `checks[]`.
 - Per cell: `conf` (0–1), `margen`, `nivel` (`"ok"` | `"revisar"` | `"dudosa"`), `revisar` (`0 | 1`).
 - `aRevisar[]` (cells to review, with the reason) and `resumen` `{ revisar, total }`. Totals that do not add up also flag their cells.
-- Thresholds are exported as `CONF`.
+- `hojaDudosa`: the whole sheet is unreliable (badly located or totals that do not add up) — ask for a new photo.
+- Thresholds are exported as `CONF`, per group: `qty`, `total`, `wide`.
+
+## Single numbers
+
+```js
+import { readNumber } from "@jul879n/ocr-lector";
+
+// quad: the 4 corners of the cell (TL, TR, BR, BL) in pixels of the original image
+const { valor, nivel } = await readNumber(file, [[10, 10], [200, 10], [200, 60], [10, 60]]);
+```
 
 ## Notes
 
-- Browser only (uses `Worker`, `createImageBitmap`). Works with Vite, webpack 5 and other bundlers that support `new Worker(new URL(...))`.
+- Browser only (uses `Worker`, `createImageBitmap`); importing it during server rendering is safe. No configuration needed: tested with Next.js 16 (Turbopack), Vite 8, webpack 5 and plain ES modules with an import map.
+- Inference runs in WebAssembly SIMD (inlined, no extra asset to serve) and falls back to plain JavaScript where SIMD is missing.
 - Assumes one roughly upright sheet per photo. For rotated or several sheets see [`@jul879n/ocr-localizador`](https://github.com/Jul879n/ocr-localizador) (experimental).
 - Pure reading, no autocorrection: doubtful values are flagged, not fixed. The confidence cannot see a misaligned grid.
 - Low-level pieces (table detection, single cells) are available from `@jul879n/ocr-lector/advanced`.

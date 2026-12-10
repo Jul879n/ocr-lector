@@ -1,5 +1,7 @@
 // Lector de la hoja de packing (spike desechable): detección de tabla (visión clásica) + lector de celdas (CNN-CTC propia).
 // Sin dependencias. Geometría idéntica a synth/gen.py.
+// Import estático: un import() dinámico rompe el build de workers en Vite (formato iife).
+import wasmB64 from "./wasm.js";
 
 export const RW = 1600, RH = 850, MX = 60, MY = 40, MT = 160; // MT: margen superior (incluye ORDEN)
 const HDR = 70, ROW_H = (780 - 70) / 12, S0 = 0.447 * 1600, S1 = 0.94 * 1600, SW = (S1 - S0) / 14;
@@ -182,6 +184,7 @@ export function snapGrid(rect) {
 // (extendida 30 % arriba y abajo) y se acepta solo si cruza casi toda la franja: un «1» queda dentro
 // de la celda y no la cruza.
 function rowLines(rect, G, dark) {
+  let found = 0;
   const rx = {}, rs = {}, yc0 = {}, M = new Uint8Array(RW * RH); // tinta ensanchada ±1 px en x, calculada una sola vez
   for (let y = 0; y < RH; y++) for (let x = 0; x < RW; x++) if (dark(x, y)) { const o = y * RW + x; M[o] = 1; if (x) M[o - 1] = 1; if (x < RW - 1) M[o + 1] = 1; }
   for (let row = 1; row <= 13; row++) {
@@ -199,6 +202,7 @@ function rowLines(rect, G, dark) {
         if (c > bv || (c === bv && Math.abs(x - gx) < Math.abs(best - gx))) { bv = c; best = x; bs = sl; }
       }
       slopes[j] = bv >= 0.85 * n ? bs : null;
+      if (slopes[j] !== null) found++;
       return bv >= 0.85 * n ? best : null;
     });
     rs[row] = slopes.map((v, j) => { // inclinación no encontrada: la de la vecina más cercana
@@ -214,7 +218,7 @@ function rowLines(rect, G, dark) {
       return G.xs[j];
     });
   }
-  return { rx, rs, yc: yc0 };
+  return { rx, rs, yc: yc0, calidad: found / (13 * 15) }; // fracción de líneas verticales encontradas
 }
 
 export function rectCell(row, col, G) {
@@ -246,7 +250,27 @@ export function crop(rect, row, col, G, variant = 0) { // -> {x: Float32 (32×w)
     const yy = y0 + (j + 0.5) * (y1 - y0) / H - 0.5;
     raw[j * w + i] = sample(rect, x0 + MX + (i + 0.5) * (x1 - x0) / w - 0.5 + k * (yy - yc), yy + MT);
   }
-  const x = new Float32Array(w * H);
+  return normCrop(raw, w);
+}
+
+// Recorte de un número suelto: quad = bordes de la celda (TL, TR, BR, BL en px de la imagen), con los mismos
+// márgenes que las celdas anchas de la hoja (±3 % a los lados, ±30 % arriba y abajo). variant 1 = 2º encuadre.
+export function cropQuad(gray, quad, width = 96, variant = 0) {
+  const area = quad?.length === 4 ? Math.abs(quad.reduce((a, [x, y], i) => { const [u, v] = quad[(i + 1) % 4]; return a + x * v - u * y; }, 0)) / 2 : 0;
+  if (!(area >= 64)) throw new Error("ocr-lector: quad inválido");
+  const w = Math.max(32, Math.ceil(width / 4) * 4), H = 32, h = homography([[0, 0], [1, 0], [1, 1], [0, 1]], quad);
+  let x0 = -0.03, x1 = 1.03, y0 = -0.3, y1 = 1.3;
+  if (variant) { const dx = 0.03 * (x1 - x0), dy = 0.04 * (y1 - y0); x0 += dx; x1 -= dx; y0 += dy; y1 -= dy; }
+  const raw = new Uint8ClampedArray(w * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < w; i++) {
+    const u = x0 + (i + 0.5) * (x1 - x0) / w, v = y0 + (j + 0.5) * (y1 - y0) / H, z = h[6] * u + h[7] * v + 1;
+    raw[j * w + i] = sample(gray, (h[0] * u + h[1] * v + h[2]) / z - 0.5, (h[3] * u + h[4] * v + h[5]) / z - 0.5);
+  }
+  return normCrop(raw, w);
+}
+
+function normCrop(raw, w) {
+  const H = 32, x = new Float32Array(w * H);
   let mean = 0;
   for (let i = 0; i < x.length; i++) { x[i] = (255 - raw[i]) / 255; mean += x[i]; }
   mean /= x.length;
@@ -264,6 +288,7 @@ export function crop(rect, row, col, G, variant = 0) { // -> {x: Float32 (32×w)
 export function loadModel(json) {
   const L = {};
   for (const [k, t] of Object.entries(json)) {
+    if (!t?.q) { if (k === "conf") L.conf = t; continue; } // metadatos del modelo (nombre, descripción, umbrales)
     const bin = atob(t.q), q = new Int8Array(bin.length);
     for (let i = 0; i < bin.length; i++) q[i] = (bin.charCodeAt(i) << 24) >> 24;
     const f = new Float32Array(q.length);
@@ -399,7 +424,7 @@ function conv1d(x, C, T, layer, k, relu) {
   return out;
 }
 
-export function readCell(L, { x, w }) { // -> {text, conf}
+export function netForward(L, { x, w }) { // -> {o: logits clases×T con layout k*T+t, T}
   const B = buffers(L, w), PW = w + 2;
   for (let y = 0; y < 32; y++) B.x0.set(x.subarray(y * w, (y + 1) * w), (y + 1) * PW + 1);
   let H = 32, W = w;
@@ -410,20 +435,33 @@ export function readCell(L, { x, w }) { // -> {text, conf}
   const T = W, f = B.f;
   convMaxH(B.x3, c[2], H, W, L.b4, B.tmp, f);
   const s = conv1d(f, c[3], T, L.seq, 3, true), o = conv1d(s, c[3], T, L.out, 1, false);
+  return { o, T };
+}
+
+export function readCell(L, crop) { // -> {text, conf, cands, lp, T}
+  const { o, T } = netForward(L, crop);
+  return decodeLogits(o, T, crop.w);
+}
+
+const CHARS = "0123456789,.-"; // clase k (1..) = CHARS[k-1]; la 0 es el blanco de CTC
+
+// decimals: permite coma, punto y menos (solo modelos que los aprendieron). Sin él, nunca aparecen.
+export function decodeLogits(o, T, w, decimals) {
+  const K = decimals ? o.length / T : 11;
   // CTC voraz + confianza = mínima prob. de los pasos elegidos.
   // Candidatos: se cambian a su 2ª clase los pasos más dudosos (hasta 4 -> 16 caminos).
   const k1 = new Int8Array(T), k2 = new Int8Array(T), l1 = new Float32Array(T), l2 = new Float32Array(T);
   let conf = 1;
   for (let t = 0; t < T; t++) {
     let a = 0, b = -1, mx = -Infinity;
-    for (let k = 0; k < 11; k++) if (o[k * T + t] > mx) { mx = o[k * T + t]; a = k; }
+    for (let k = 0; k < K; k++) if (o[k * T + t] > mx) { mx = o[k * T + t]; a = k; }
     let sum = 0;
-    for (let k = 0; k < 11; k++) sum += Math.exp(o[k * T + t] - mx);
-    for (let k = 0; k < 11; k++) if (k !== a && (b < 0 || o[k * T + t] > o[b * T + t])) b = k;
+    for (let k = 0; k < K; k++) sum += Math.exp(o[k * T + t] - mx);
+    for (let k = 0; k < K; k++) if (k !== a && (b < 0 || o[k * T + t] > o[b * T + t])) b = k;
     k1[t] = a; k2[t] = b; l1[t] = -Math.log(sum); l2[t] = o[b * T + t] - mx - Math.log(sum);
     conf = Math.min(conf, 1 / sum);
   }
-  const decode = (path) => { let s = "", prev = 0; for (const k of path) { if (k !== prev && k !== 0) s += k - 1; prev = k; } return s; };
+  const decode = (path) => { let s = "", prev = 0; for (const k of path) { if (k !== prev && k !== 0) s += CHARS[k - 1]; prev = k; } return s; };
   const doubt = [...Array(T).keys()].filter((t) => l2[t] - l1[t] > -8).sort((p, q) => (l2[q] - l1[q]) - (l2[p] - l1[p])).slice(0, w > 40 ? 6 : 4);
   const base = l1.reduce((s, v) => s + v, 0), seen = new Map();
   for (let m = 0; m < 1 << doubt.length; m++) {
@@ -432,15 +470,39 @@ export function readCell(L, { x, w }) { // -> {text, conf}
     const txt = decode(path);
     if (!seen.has(txt) || seen.get(txt) < sc) seen.set(txt, sc);
   }
-  const lp = new Float32Array(T * 11);
+  const lp = new Float32Array(T * K);
   for (let t = 0; t < T; t++) {
-    let mx = -Infinity; for (let k = 0; k < 11; k++) mx = Math.max(mx, o[k * T + t]);
-    let z = 0; for (let k = 0; k < 11; k++) z += Math.exp(o[k * T + t] - mx);
-    for (let k = 0; k < 11; k++) lp[t * 11 + k] = o[k * T + t] - mx - Math.log(z);
+    let mx = -Infinity; for (let k = 0; k < K; k++) mx = Math.max(mx, o[k * T + t]);
+    let z = 0; for (let k = 0; k < K; k++) z += Math.exp(o[k * T + t] - mx);
+    for (let k = 0; k < K; k++) lp[t * K + k] = o[k * T + t] - mx - Math.log(z);
   }
   const text = decode(k1), best = seen.get(text);
   const cands = [...seen].map(([t, sc]) => ({ text: t, cost: best - sc })).sort((p, q) => p.cost - q.cost).slice(0, 8);
   return { text, conf, cands, lp, T };
+}
+
+// ---------- motor WASM SIMD (wasm/src/lib.rs) ----------
+const SIMD_PROBE = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11);
+// Mismo cálculo que netForward, varias veces más rápido. Devuelve null sin SIMD (o si falla): se usa el motor JS.
+export async function loadWasm(L) {
+  try {
+    if (!WebAssembly.validate(SIMD_PROBE)) return null;
+    const { instance } = await WebAssembly.instantiate(Uint8Array.from(atob(wasmB64), (ch) => ch.charCodeAt(0)));
+    const { memory, alloc, set_layer, forward } = instance.exports;
+    const put = (a) => { const p = alloc(a.length * 4); new Float32Array(memory.buffer, p, a.length).set(a); return p; };
+    ["b1", "b2", "b3", "b4", "seq", "out"].forEach((k, i) => { const l = L[k]; set_layer(i, put(l.w), put(l.b), l.shape[0], l.shape[1], l.shape[2]); });
+    const bufs = new Map(), C = L.out.shape[0]; // ancho -> punteros de entrada y salida; C = nº de clases
+    return ({ x, w }) => {
+      const T = w >> 2;
+      let B = bufs.get(w);
+      if (!B) bufs.set(w, (B = { x: alloc(32 * w * 4), o: alloc(C * T * 4) }));
+      new Float32Array(memory.buffer, B.x, 32 * w).set(x);
+      forward(B.x, w, B.o);
+      return { o: new Float32Array(memory.buffer, B.o, C * T).slice(), T };
+    };
+  } catch {
+    return null;
+  }
 }
 
 // -log P(texto | celda) con el algoritmo forward de CTC (exacto, suma sobre todos los alineamientos).
@@ -449,7 +511,8 @@ export function ctcNLL(cell, text) {
 }
 function ctcOne({ lp, T }, text) {
   if (!lp) return text === "" ? 0 : Infinity;
-  const lab = [0]; for (const ch of text) lab.push(+ch + 1, 0);
+  const K = lp.length / T, lab = [0];
+  for (const ch of text) { const k = CHARS.indexOf(ch) + 1; if (k < 1 || k >= K) return Infinity; lab.push(k, 0); }
   const S = lab.length, NEG = -Infinity, lse = (a, b) => (a === NEG ? b : b === NEG ? a : Math.max(a, b) + Math.log1p(Math.exp(-Math.abs(a - b))));
   let al = new Float64Array(S).fill(NEG);
   al[0] = lp[lab[0]]; if (S > 1) al[1] = lp[lab[1]];
@@ -459,7 +522,7 @@ function ctcOne({ lp, T }, text) {
       let v = al[i];
       if (i > 0) v = lse(v, al[i - 1]);
       if (i > 1 && lab[i] !== 0 && lab[i] !== lab[i - 2]) v = lse(v, al[i - 2]);
-      nx[i] = v === NEG ? NEG : v + lp[t * 11 + lab[i]];
+      nx[i] = v === NEG ? NEG : v + lp[t * K + lab[i]];
     }
     al = nx;
   }
@@ -477,17 +540,23 @@ const num = (t) => (t === "" ? 0 : +t);
 
 export const STD_HEADERS = ["", "", "6", "8", "10", "12", "14", "16", "38", "40", "42", "44", "46", "48"];
 // Celda sin tinta en su interior (sin líneas de la rejilla) -> vacía sin pasar por la red.
-// Conservador: basta un trazo corto de ~4 píxeles oscuros para leerla.
+// Conservador: basta un trazo corto de ~4 píxeles oscuros para leerla. n = píxeles de tinta vistos (n ≥ 1 en una
+// celda saltada la deja en «revisar»).
 export function isBlank({ raw, w }) {
   const H = 32, wide = w > 32, x0 = Math.round(w * (wide ? 0.08 : 0.25)), x1 = Math.round(w * (wide ? 0.92 : 0.75));
-  const vals = Array.from(raw).sort((a, b) => a - b), bg = vals[Math.floor(vals.length * 0.8)], th = bg - 55;
+  const vals = Array.from(raw).sort((a, b) => a - b), bg = vals[Math.floor(vals.length * 0.8)], th = bg - 35; // 35 y no más: en fotos oscuras la tinta apenas se separa del papel
   // Líneas de la rejilla: filas/columnas oscuras en más del 80 % de la celda (verticales solo cerca de los bordes; ±1 px).
   const lineR = new Uint8Array(H), lineC = new Uint8Array(w);
   for (let y = 0; y < H; y++) { let d = 0; for (let x = 0; x < w; x++) d += raw[y * w + x] < th; if (d > w * 0.8) lineR[Math.max(0, y - 1)] = lineR[y] = lineR[Math.min(H - 1, y + 1)] = 1; }
   for (let x = 0; x < w; x++) { if (x > w * 0.3 && x < w * 0.7) continue; let d = 0; for (let y = 0; y < H; y++) d += raw[y * w + x] < th; if (d > H * 0.8) lineC[Math.max(0, x - 1)] = lineC[x] = lineC[Math.min(w - 1, x + 1)] = 1; }
   let n = 0;
   for (let y = 9; y < 23; y++) if (!lineR[y]) for (let x = x0; x < x1; x++) if (!lineC[x] && raw[y * w + x] < th) n++;
-  return n < 4;
+  // Una celda real siempre muestra algo de su rejilla (una fila o columna mayormente oscura). Si no, no se está
+  // viendo: flash, rejilla corrida o algo encima (esquina doblada). Medio recorte basta: la línea puede venir inclinada.
+  let linea = false;
+  for (let y = 0; y < H && !linea; y++) { let d = 0; for (let x = 0; x < w; x++) d += raw[y * w + x] < th; linea = d > w * 0.5; }
+  for (let x = 0; x < w && !linea; x++) { let d = 0; for (let y = 0; y < H; y++) d += raw[y * w + x] < th; linea = d > H * 0.5; }
+  return { blank: n < 4, n, sinRejilla: !linea };
 }
 
 // Filas cuyo número impreso en «Nro.Caja» está encerrado en círculo (tinta alrededor del número, no sobre él).
@@ -516,55 +585,25 @@ export function circledRows(rect, G) {
 // Paso 1: enderezar, ubicar la rejilla y recortar todas las celdas (barato). Las que no tienen tinta no pasan por la red.
 // loc (opcional, de findSheetsLoc en locator.js): rejilla y ocupación del localizador por IA en vez de snapGrid/isBlank.
 export function prepareSheet(gray, corners, loc) {
-  const rect = loc?.rect || rectify(gray, corners), G = loc ? loc.G : snapGrid(rect), items = [];
+  const t0 = performance.now(), rect = loc?.rect || rectify(gray, corners);
+  const t1 = performance.now(), G = loc ? loc.G : snapGrid(rect), items = [];
+  const t2 = performance.now();
   const keys = [[-1, "orden"]]; // las tallas son fijas (STD_HEADERS): no se leen
   for (let r = 1; r <= 12; r++) { for (let c = 0; c < 14; c++) keys.push([r, c]); keys.push([r, "total"], [r, "lpn"]); }
   for (let c = 0; c < 14; c++) keys.push([13, c]);
   keys.push([13, "total"], [13, "cajas"]);
-  for (const [row, col] of keys) { const c = crop(rect, row, col, G); items.push({ row, col, crop: c, skipped: loc && `${row}:${col}` in loc.occ ? !loc.occ[`${row}:${col}`] : isBlank(c) }); }
-  return { rect, G, items, loc };
-}
-
-// Lectura en paralelo con Web Workers (worker.js). pool.infer(crops) -> resultados de readCell en el mismo orden.
-// Reparto a demanda: lotes pequeños (anchos de mayor a menor) al worker que se libera, así un núcleo cargado o un
-// lote de recortes anchos no deja a los demás esperando. Hasta 8 workers: con ~30 celdas por hoja, 8 leen la pasada 1
-// en ~la mitad de tiempo que 4 (medido en un i9 de 16 hilos).
-export function createPool(modelJson, n = Math.max(1, Math.min(8, (globalThis.navigator?.hardwareConcurrency || 2) - 1))) {
-  const ws = Array.from({ length: n }, () => { const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" }); w.postMessage({ model: modelJson }); return w; });
-  let seq = 0;
-  return {
-    size: n,
-    infer(crops) {
-      const out = new Array(crops.length);
-      if (!crops.length) return Promise.resolve(out);
-      const order = crops.map((_, i) => i).sort((a, b) => crops[b].w - crops[a].w || a - b);
-      const per = Math.max(1, Math.ceil(order.length / (4 * n)));
-      let next = 0, pending = 0;
-      return new Promise((resolve) => {
-        const feed = (w) => {
-          if (next >= order.length) { if (!pending) resolve(out); return; }
-          const idx = order.slice(next, (next += per)), id = ++seq;
-          pending++;
-          const h = (e) => {
-            if (e.data.id !== id) return;
-            w.removeEventListener("message", h); pending--;
-            e.data.res.forEach((r, j) => (out[idx[j]] = r));
-            feed(w);
-          };
-          w.addEventListener("message", h);
-          w.postMessage({ id, crops: idx.map((i) => ({ x: crops[i].x, w: crops[i].w })) });
-        };
-        ws.forEach(feed);
-      });
-    },
-    close() { ws.forEach((w) => w.terminate()); },
-  };
+  for (const [row, col] of keys) {
+    const c = crop(rect, row, col, G), k = `${row}:${col}`;
+    if (loc && k in loc.occ) items.push({ row, col, crop: c, skipped: !loc.occ[k] });
+    else { const { blank, n, sinRejilla } = isBlank(c); items.push({ row, col, crop: c, skipped: blank, inkPx: n, sinRejilla }); }
+  }
+  return { rect, G, items, loc, ms: { rectify: t1 - t0, grid: t2 - t1, crops: performance.now() - t2 } };
 }
 
 // 2ª lectura (otro encuadre) para números largos y celdas de baja confianza: se combinan las dos
 // verosimilitudes CTC y se elige el texto más probable en ambas.
 const needsSecond = (it, r) => r && (it.crop.w > 40 || r.conf < 0.85);
-function merge(r1, r2) {
+export function merge(r1, r2) {
   const r = { ...r1, alt: r2 };
   const texts = new Set([...r1.cands, ...r2.cands].map((c) => c.text));
   const sc = [...texts].map((t) => ({ text: t, nll: ctcNLL(r, t) })).sort((a, b) => a.nll - b.nll);
@@ -579,35 +618,62 @@ export function readSheet(L, gray, corners, loc) {
     if (it.skipped) return null;
     const r = readCell(L, it.crop);
     return needsSecond(it, r) ? merge(r, readCell(L, crop(prep.rect, it.row, it.col, G, 1))) : r;
-  }));
+  }), L.conf);
 }
 
-export async function readSheetParallel(pool, gray, corners, loc) {
-  const prep = prepareSheet(gray, corners, loc), todo = prep.items.filter((it) => !it.skipped);
+export function readSheetParallel(pool, gray, corners, loc) { return readPrepared(pool, prepareSheet(gray, corners, loc)); }
+
+// Igual, con la hoja ya preparada (p. ej. por pool.prepare, fuera del hilo principal).
+export async function readPrepared(pool, prep) {
+  const todo = prep.items.filter((it) => !it.skipped);
+  let t = performance.now();
   const res = await pool.infer(todo.map((it) => it.crop)), byItem = new Map(todo.map((it, i) => [it, res[i]]));
+  prep.ms.pass1 = performance.now() - t; t = performance.now();
   const again = todo.filter((it) => needsSecond(it, byItem.get(it)));
   if (again.length) {
     const res2 = await pool.infer(again.map((it) => crop(prep.rect, it.row, it.col, prep.G, 1)));
     again.forEach((it, i) => byItem.set(it, merge(byItem.get(it), res2[i])));
   }
-  return finishSheet(prep, prep.items.map((it) => byItem.get(it) || null));
+  prep.ms.pass2 = performance.now() - t;
+  return finishSheet(prep, prep.items.map((it) => byItem.get(it) || null), pool.conf);
+}
+
+// Alrededor de una tabla bien ubicada hay margen de papel. Si la detección tomó el borde de la hoja (u otra cosa),
+// justo afuera queda la mesa. -> fracción de papel del peor de los cuatro lados (0..1).
+function margenPapel(rect) {
+  const at = (x, y) => rect.g[Math.round(y) * rect.w + Math.round(x)], dentro = [];
+  for (let y = 20; y < RH; y += 17) for (let x = 20; x < RW; x += 23) dentro.push(at(MX + x, MT + y));
+  const th = 0.65 * dentro.sort((a, b) => a - b)[Math.floor(dentro.length * 0.7)]; // 65 % del brillo del papel
+  const lados = [(i, d) => [MX - d, MT + i * RH], (i, d) => [MX + RW + d, MT + i * RH], (i, d) => [MX + i * RW, MT + RH + d - 8], (i, d) => [MX + i * RW, MT - d]];
+  return Math.min(...lados.map((p) => {
+    let ok = 0, n = 0;
+    for (let i = 0.03; i < 0.97; i += 0.01) for (const d of [20, 30, 40]) { n++; ok += at(...p(i, d)) > th; }
+    return ok / n;
+  }));
 }
 
 // Paso 3: reglas de la hoja sobre las lecturas.
 // Umbrales de confianza (calibrados con tools/calib.mjs, ver LECTOR-API.md): conf = mínima probabilidad de los pasos CTC;
 // margen = costo (nats) de la 2ª mejor lectura (mayor = más segura). "ok" exige ambos; por debajo de dudosa = "dudosa".
-export const CONF = { ok: 0.9, margen: 4, dudosa: 0.6, margenDudosa: 1 };
-const nivelOf = (c) => {
+// "ok" se calibra por grupo: cantidades (qty), totales de caja (total) y números anchos (wide: LPN, cajas, orden).
+export const CONF = { qty: { ok: 0.9, margen: 6 }, total: { ok: 0.5, margen: 2 }, wide: { ok: 0.995, margen: 0 }, dudosa: 0.6, margenDudosa: 1 };
+const grpOf = (col) => (typeof col === "number" ? "qty" : col === "total" ? "total" : "wide");
+export const nivelOf = (c, conf = CONF) => { // conf: umbrales propios del modelo
+  if (c.skipped && c.sinRejilla) return { margen: null, nivel: "revisar", revisar: 1, motivo: "celda no visible" };
+  // Tinta a la vista y nada leído: no se puede dar por vacía. Saltada: basta un píxel. Leída como vacía por la red:
+  // desde 30 (bajo eso casi siempre es ruido o un resto de línea).
+  if (c.skipped ? c.inkPx >= 1 : c.text === "" && c.inkPx >= 30) return { margen: null, nivel: "revisar", revisar: 1, motivo: "posible tinta" };
   const margen = c.cands?.[1]?.cost ?? Infinity;
-  const nivel = c.skipped || (c.conf >= CONF.ok && margen >= CONF.margen) ? "ok" : c.conf < CONF.dudosa || margen < CONF.margenDudosa ? "dudosa" : "revisar";
+  const th = conf[grpOf(c.col)];
+  const nivel = c.skipped || (c.conf >= th.ok && margen >= th.margen) ? "ok" : c.conf < conf.dudosa || margen < conf.margenDudosa ? "dudosa" : "revisar";
   return { margen: Number.isFinite(margen) ? margen : null, nivel, revisar: nivel === "ok" ? 0 : 1, motivo: nivel === "ok" ? "" : nivel === "dudosa" ? "lectura dudosa" : "confianza baja" };
 };
-export function finishSheet({ rect, G, items, loc }, results) {
-  const cells = [], map = new Map();
+export function finishSheet({ rect, G, items, loc, ms }, results, conf) {
+  const t0 = performance.now(), cells = [], map = new Map();
   items.forEach((it, i) => map.set(`${it.row}:${it.col}`, { it, r: results[i] }));
   const read = (row, col) => {
     const { it, r } = map.get(`${row}:${col}`);
-    const cell = { row, col, ...(r || { text: "", conf: 1, cands: [{ text: "", cost: 0 }], skipped: true }), crop: it.crop };
+    const cell = { row, col, ...(r || { text: "", conf: 1, cands: [{ text: "", cost: 0 }], skipped: true, sinRejilla: it.sinRejilla }), inkPx: it.inkPx, crop: it.crop };
     cells.push(cell); return cell;
   };
   const orden = read(-1, "orden");
@@ -650,9 +716,11 @@ export function finishSheet({ rect, G, items, loc }, results) {
   // Un total escrito que no cuadra solo es alarma si el modelo no puede leer ahí el valor calculado:
   // si el valor calculado es casi tan verosímil como la lectura, fue un error al leer el total (falsa alarma).
   const RELEER = 6;
+  const distintos = []; // totales cuya lectura no coincide con la suma, aunque el control termine en ok
   const check = (what, cell, writtenTxt, calc, kind, at) => {
     if (!writtenTxt) return;
     let ok = num(writtenTxt) === num(calc), reread = false;
+    if (!ok) distintos.push(cell);
     if (!ok && cell?.lp) {
       const t = String(num(calc)), alt = [t, t.padStart(2, "0")];
       if (alt.some((x) => ctcNLL(cell, x) - ctcNLL(cell, cell.text) < RELEER)) { ok = true; reread = true; }
@@ -690,8 +758,10 @@ export function finishSheet({ rect, G, items, loc }, results) {
   for (const [cell, i] of idx) cell.final = V(i);
   // Confianza por valor (ver LECTOR-API.md): nivel "ok" | "revisar" | "dudosa" según conf y margen (umbrales CONF).
   const inScope = (c) => c.row === -1 || c.row === 13 || c.row <= nBoxes;
-  for (const c of cells) { Object.assign(c, nivelOf(c)); c.motivo = c.revisar ? [c.motivo] : []; }
+  for (const c of cells) { Object.assign(c, nivelOf(c, conf)); c.motivo = c.revisar ? [c.motivo] : []; }
   const flag = (cell, why) => { if (!cell || !inScope(cell)) return; cell.motivo.push(why); if (cell.nivel === "ok") cell.nivel = "revisar"; cell.revisar = 1; };
+  // El control puede pasar por relectura o corroboración, pero el valor leído en ese total sigue sin ser confiable.
+  for (const c of distintos) flag(c, "total distinto de la suma");
   for (const x of checks) if (!x.ok) {
     const W = "totales no cuadran";
     if (x.kind === "row") { q[x.at].forEach((c) => flag(c, W)); flag(rowT[x.at], W); }
@@ -700,6 +770,11 @@ export function finishSheet({ rect, G, items, loc }, results) {
     else if (x.what === "nº de cajas") flag(cajas, W);
     else if (x.kind === "lpn") { flag(lpns[x.at], "LPN no correlativo"); flag(lpns[x.at - 1], "LPN no correlativo"); }
   }
+  // Hoja dudosa: si falla el conjunto, ningún valor suelto es confiable. Señales: sin margen de papel alrededor, rejilla
+  // mal ubicada (pocas líneas verticales encontradas), ninguna cantidad leída, 4 o más controles fallidos, o 3 o más cajas que no cuadran.
+  // El gran total solo no basta (un dígito mal leído lo descuadra): ahí se marcan solo sus celdas.
+  const dudosa = margenPapel(rect) < 0.7 || G.calidad < 0.9 || checks.filter((x) => !x.ok && x.kind !== "lpn").length >= 4 || !boxes.some((b) => Object.keys(b.qty).length) || checks.filter((x) => x.kind === "row" && !x.ok).length >= 3;
+  if (dudosa) for (const c of cells) { c.motivo.push("hoja dudosa"); if (c.nivel === "ok") c.nivel = "revisar"; c.revisar = 1; }
   const scoped = cells.filter((c) => inScope(c) && !(c.skipped && !c.revisar));
   const aRevisar = scoped.filter((c) => c.revisar).map((c) => ({ fila: c.row, col: c.col, texto: c.text, conf: c.conf, nivel: c.nivel, motivo: c.motivo.join(" · ") }));
   const val = (c) => ({ valor: c.text, conf: c.conf, margen: c.margen, nivel: c.nivel, revisar: c.revisar });
@@ -709,6 +784,6 @@ export function finishSheet({ rect, G, items, loc }, results) {
     totals: { col: Object.fromEntries(colT.map((c, i) => [i, c]).filter(([i, c]) => headers[i] && c.text).map(([i, c]) => [i, val(c)])), grand: val(grand), cajas: val(cajas) },
   };
   const resumen = { revisar: aRevisar.length, total: cells.filter((c) => inScope(c) && !c.skipped).length };
-  return { orden: orden.text, headers, boxes, totals, checks, cells, rect, G, circled, nBoxes, valores, aRevisar, resumen, blank: items.filter((it) => it.skipped).map((it) => `${it.row}:${it.col}`) };
+  return { calidad: G.calidad ?? null, hojaDudosa: dudosa, orden: orden.text, headers, boxes, totals, checks, cells, rect, G, circled, nBoxes, valores, aRevisar, resumen, blank: items.filter((it) => it.skipped).map((it) => `${it.row}:${it.col}`), ms: { ...ms, finish: performance.now() - t0 } };
 }
 const sum = (arr) => arr.reduce((t, v) => t + num(v), 0);
