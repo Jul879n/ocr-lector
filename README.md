@@ -47,7 +47,8 @@ console.log(accurate.name, accurate.sizeKB, accurate.description);
 
 | Model | Size | What it is for |
 |---|---|---|
-| `accurate` (default) | ~316 KB | Best accuracy; thresholds calibrated so that `ok` values are reliable. |
+| `accurate` (default) | ~316 KB | Balanced and most conservative; use it unless you need fewer reviews. |
+| `large` | ~600 KB | Marks far fewer values for review (about 26% vs 35% on clean photos), about twice the CPU. |
 
 Every model ships with its own confidence thresholds (`model.conf`).
 
