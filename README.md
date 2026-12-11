@@ -49,6 +49,7 @@ console.log(accurate.name, accurate.sizeKB, accurate.description);
 |---|---|---|
 | `accurate` (default) | ~316 KB | Balanced and most conservative; use it unless you need fewer reviews. |
 | `large` | ~600 KB | Marks far fewer values for review (about 26% vs 35% on clean photos), about twice the CPU. |
+| `precise` | ~600 KB | Most accurate, especially on long numbers; recommended for `readNumber` (`createReader({ numberModel: precise })`). About 31% marked for review. |
 
 Every model ships with its own confidence thresholds (`model.conf`).
 
