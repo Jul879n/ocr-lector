@@ -11,14 +11,18 @@ const ORDEN = [1475 - 100, 1691 - 100, 89 - 214, 150 - 214]; // recuadro ORDEN (
 
 // ---------- utilidades de imagen (gris Float32, w, h) ----------
 export function toGray(imgData) {
-  const { data, width: w, height: h } = imgData, g = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) g[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+  const { data, width: w, height: h } = imgData, g = new Float32Array(w * h), n = w * h;
+  for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = 0.299 * data[j] + 0.587 * data[j + 1] + 0.114 * data[j + 2];
   return { g, w, h };
 }
 
 export function sample(img, x, y) { // bilineal, fuera de rango = 0 (como PIL)
   const { g, w, h } = img;
   const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+  if (x0 >= 0 && y0 >= 0 && x0 + 1 < w && y0 + 1 < h) { // dentro: sin comprobar cada vecino (mismas cuentas, mismo orden)
+    const i = y0 * w + x0;
+    return (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + w] * (1 - fx) + g[i + w + 1] * fx) * fy;
+  }
   const at = (xx, yy) => (xx >= 0 && yy >= 0 && xx < w && yy < h ? g[yy * w + xx] : 0);
   return (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) + (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
 }
@@ -52,7 +56,13 @@ export function detectTable(gray) {
   const scale = Math.min(1, 1000 / Math.max(gray.w, gray.h));
   const w = Math.round(gray.w * scale), h = Math.round(gray.h * scale);
   const s = new Float32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) s[y * w + x] = sample(gray, (x + 0.5) / scale - 0.5, (y + 0.5) / scale - 0.5);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const sx = (x + 0.5) / scale - 0.5, sy = (y + 0.5) / scale - 0.5, x0 = Math.floor(sx), y0 = Math.floor(sy);
+    if (x0 >= 0 && y0 >= 0 && x0 + 1 < gray.w && y0 + 1 < gray.h) { // dentro: igual que sample()
+      const fx = sx - x0, fy = sy - y0, i = y0 * gray.w + x0, G = gray.g, gw = gray.w;
+      s[y * w + x] = (G[i] * (1 - fx) + G[i + 1] * fx) * (1 - fy) + (G[i + gw] * (1 - fx) + G[i + gw + 1] * fx) * fy;
+    } else s[y * w + x] = sample(gray, sx, sy);
+  }
   // Umbral adaptativo (media local por imagen integral).
   const I = new Float64Array((w + 1) * (h + 1));
   for (let y = 0; y < h; y++) for (let x = 0, row = 0; x < w; x++) { row += s[y * w + x]; I[(y + 1) * (w + 1) + x + 1] = I[y * (w + 1) + x + 1] + row; }
@@ -154,11 +164,16 @@ function cross(l1, l2) {
 export function rectify(gray, corners) {
   const W = RW + 2 * MX, H = RH + MT + MY;
   const h = homography([[MX, MT], [MX + RW, MT], [MX + RW, MT + RH], [MX, MT + RH]], corners);
-  const out = new Float32Array(W * H);
+  const out = new Float32Array(W * H), { g, w: gw, h: gh } = gray, [h0, h1, h2, h3, h4, h5, h6, h7] = h;
   for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
     // PIL PERSPECTIVE muestrea en el centro del píxel de salida.
-    const uu = u + 0.5, vv = v + 0.5, z = h[6] * uu + h[7] * vv + 1;
-    out[v * W + u] = sample(gray, (h[0] * uu + h[1] * vv + h[2]) / z - 0.5, (h[3] * uu + h[4] * vv + h[5]) / z - 0.5);
+    const uu = u + 0.5, vv = v + 0.5, z = h6 * uu + h7 * vv + 1;
+    const x = (h0 * uu + h1 * vv + h2) / z - 0.5, y = (h3 * uu + h4 * vv + h5) / z - 0.5;
+    const x0 = Math.floor(x), y0 = Math.floor(y);
+    if (x0 >= 0 && y0 >= 0 && x0 + 1 < gw && y0 + 1 < gh) { // dentro: igual que sample()
+      const fx = x - x0, fy = y - y0, i = y0 * gw + x0;
+      out[v * W + u] = (g[i] * (1 - fx) + g[i + 1] * fx) * (1 - fy) + (g[i + gw] * (1 - fx) + g[i + gw + 1] * fx) * fy;
+    } else out[v * W + u] = sample(gray, x, y);
   }
   return { g: out, w: W, h: H };
 }
@@ -567,7 +582,9 @@ export const STD_HEADERS = ["", "", "6", "8", "10", "12", "14", "16", "38", "40"
 // celda saltada la deja en «revisar»).
 export function isBlank({ raw, w, talla }) {
   const H = 32, wide = w > 32 && !talla, x0 = Math.round(w * (wide ? 0.08 : 0.25)), x1 = Math.round(w * (wide ? 0.92 : 0.75));
-  const vals = Array.from(raw).sort((a, b) => a - b), bg = vals[Math.floor(vals.length * 0.8)], th = bg - 35; // 35 y no más: en fotos oscuras la tinta apenas se separa del papel
+  const hist = new Uint16Array(256); for (let i = 0; i < raw.length; i++) hist[raw[i]]++;
+  let bg = 0; for (let acc = hist[0], k = Math.floor(raw.length * 0.8); acc <= k; ) acc += hist[++bg]; // percentil 80 (igual que ordenar)
+  const th = bg - 35; // 35 y no más: en fotos oscuras la tinta apenas se separa del papel
   // Líneas de la rejilla: filas/columnas oscuras en más del 80 % de la celda (verticales solo cerca de los bordes; ±1 px).
   const lineR = new Uint8Array(H), lineC = new Uint8Array(w);
   for (let y = 0; y < H; y++) { let d = 0; for (let x = 0; x < w; x++) d += raw[y * w + x] < th; if (d > w * 0.8) lineR[Math.max(0, y - 1)] = lineR[y] = lineR[Math.min(H - 1, y + 1)] = 1; }
