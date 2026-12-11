@@ -588,7 +588,8 @@ export function prepareSheet(gray, corners, loc) {
   const t0 = performance.now(), rect = loc?.rect || rectify(gray, corners);
   const t1 = performance.now(), G = loc ? loc.G : snapGrid(rect), items = [];
   const t2 = performance.now();
-  const keys = [[-1, "orden"]]; // las tallas son fijas (STD_HEADERS): no se leen
+  const keys = [[-1, "orden"]];
+  for (let c = 0; c < 14; c++) keys.push([0, c]); // fila de tallas
   for (let r = 1; r <= 12; r++) { for (let c = 0; c < 14; c++) keys.push([r, c]); keys.push([r, "total"], [r, "lpn"]); }
   for (let c = 0; c < 14; c++) keys.push([13, c]);
   keys.push([13, "total"], [13, "cajas"]);
@@ -692,11 +693,23 @@ export function finishSheet({ rect, G, items, loc, ms }, results, conf) {
   if (circled.length && circled.every((r, i) => r === i + 1)) nBoxes = Math.min(circled.length, nBoxes);
   else if (kC >= 1 && kC <= 12 && kC < nBoxes && Array.from({ length: kC }, (_, i) => hasData(i + 1)).every(Boolean)) nBoxes = kC;
   if (loc?.nBoxes != null) nBoxes = loc.nBoxes; // localizador: última fila ocupada o con número encerrado
-  const q = qAll.slice(0, nBoxes), rowT = tAll.slice(0, nBoxes);
+  const q = qAll.slice(0, nBoxes), rowT = tAll.slice(0, nBoxes), q0 = (c) => q.some((r) => r[c].text); // ¿la columna tiene cantidades?
   const lpns = Array.from({ length: nBoxes }, (_, i) => read(i + 1, "lpn"));
   const colT = Array.from({ length: 14 }, (_, c) => read(13, c)), grand = read(13, "total"), cajas = cajasCell;
-  // Tallas: la hoja siempre usa las mismas (confirmado por el usuario).
-  const headers = [...STD_HEADERS];
+  // Tallas: se leen del encabezado. Si la lectura no es segura se deja la talla habitual (STD_HEADERS) y se marca
+  // para revisar; una columna con cantidades nunca se queda sin talla por una lectura dudosa.
+  const tallaCells = Array.from({ length: 14 }, (_, c) => read(0, c)), tallaDudosa = [];
+  const headers = tallaCells.map((cell, c) => {
+    const leida = /^\d{1,2}$/.test(cell.text) ? cell.text : "", std = STD_HEADERS[c];
+    if (leida === std && leida) return std;
+    if (leida && nivelOf(cell, conf).nivel === "ok") return leida;
+    // La talla habitual también es verosímil en esa celda (típico con tallas encerradas en círculo): sin alarma.
+    if (std && cell.lp && ctcNLL(cell, std) - ctcNLL(cell, cell.text) < 2) return std;
+    const conDatos = q0(c);
+    if (!conDatos && (cell.skipped || (!std && !leida))) return ""; // columna vacía
+    tallaDudosa.push(cell);
+    return std || leida;
+  });
   // Valores = lectura pura del modelo (sin corrector): las correcciones las hace el usuario a mano.
   // Los totales escritos solo se comparan con los calculados para levantar alarmas.
   const vars = [], idx = new Map(), add = (cell) => { idx.set(cell, vars.length); vars.push(cell); return vars.length - 1; };
@@ -764,6 +777,9 @@ export function finishSheet({ rect, G, items, loc, ms }, results, conf) {
   const flag = (cell, why) => { if (!cell || !inScope(cell)) return; cell.motivo.push(why); if (cell.nivel === "ok") cell.nivel = "revisar"; cell.revisar = 1; };
   // El control puede pasar por relectura o corroboración, pero el valor leído en ese total sigue sin ser confiable.
   for (const c of distintos) flag(c, "total distinto de la suma");
+  // Las tallas se aceptan o marcan por la regla de arriba, no por el umbral de las cantidades.
+  for (const c of tallaCells) Object.assign(c, { nivel: "ok", revisar: 0, motivo: [] });
+  for (const c of tallaDudosa) flag(c, "talla dudosa");
   for (const x of checks) if (!x.ok) {
     const W = "totales no cuadran";
     if (x.kind === "row") { q[x.at].forEach((c) => flag(c, W)); flag(rowT[x.at], W); }
@@ -782,6 +798,7 @@ export function finishSheet({ rect, G, items, loc, ms }, results, conf) {
   const val = (c) => ({ valor: c.text, conf: c.conf, margen: c.margen, nivel: c.nivel, revisar: c.revisar });
   const valores = {
     orden: val(orden),
+    headers: Object.fromEntries(tallaCells.map((c, i) => [i, c]).filter(([i]) => headers[i]).map(([i, c]) => [i, val(c)])),
     boxes: boxes.map((b, i) => ({ lpn: val(lpns[i]), total: val(rowT[i]), qty: Object.fromEntries(Object.keys(b.qty).map((c) => [c, val(q[i][c])])) })),
     totals: { col: Object.fromEntries(colT.map((c, i) => [i, c]).filter(([i, c]) => headers[i] && c.text).map(([i, c]) => [i, val(c)])), grand: val(grand), cajas: val(cajas) },
   };

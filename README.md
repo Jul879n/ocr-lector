@@ -70,6 +70,10 @@ for (const s of sheets) console.log(s.orden, s.corners, s.hojaDudosa);
 
 Each result is a normal sheet plus `corners` (the table, TL-TR-BR-BL) and `photo` (`width`, `height`), both in decoded-photo pixels. Check `hojaDudosa`: a badly located sheet is flagged there.
 
+## Sizes (header row)
+
+`headers` (14 columns, `""` = unused) is read from the sheet, printed or handwritten numbers. When the reader is not sure it keeps the usual size for that column and lists it in `aRevisar` with `fila: 0` and `motivo: "talla dudosa"`; show those to the user. Letter sizes (S, M, L) are not supported yet.
+
 ## Single numbers
 
 ```js

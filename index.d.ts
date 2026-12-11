@@ -11,7 +11,7 @@ export interface Totals { col: Record<string, string>; grand: string; cajas: str
 export interface Check { what: string; ok: boolean; kind?: "row" | "col" | "lpn"; at?: number; reread?: string; }
 export interface Sheet {
   orden: string;
-  /** Tallas por columna ("" = columna sin talla). */
+  /** Tallas por columna, leídas del encabezado ("" = columna sin talla). Las dudosas salen en aRevisar con fila 0. */
   headers: string[];
   boxes: Box[];
   nBoxes: number;
@@ -20,6 +20,8 @@ export interface Sheet {
   checks: Check[];
   valores: {
     orden: Value;
+    /** Sizes read from the header row, by column. */
+    headers: Record<string, Value>;
     boxes: Array<{ lpn: Value; total: Value; qty: Record<string, Value> }>;
     totals: { col: Record<string, Value>; grand: Value; cajas: Value };
   };
