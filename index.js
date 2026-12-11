@@ -3,6 +3,7 @@ import { toGray, detectTable, readSheetParallel, readPrepared, loadModel, loadWa
 import { createPool } from "./pool.js";
 import { prepareSheets } from "./sheets.js";
 import accurate from "./models/accurate.js";
+import tallas from "./models/tallas.js";
 
 const MAX_SIDE = 2400; // lado mayor con el que se trabaja (las fotos más grandes se reducen)
 
@@ -43,7 +44,7 @@ export function createReader(opts = {}) {
     run.decimals = L.out.shape[0] > 11;
     return run;
   })());
-  const getPool = () => (pool ||= createPool(sheetModel, opts.workers));
+  const getPool = () => (pool ||= createPool(sheetModel, opts.workers, tallas));
   const idleMs = opts.idleMs ?? 60000;
   let busy = 0, timer = null;
   const release = () => { clearTimeout(timer); pool?.close(); pool = null; engine = null; };

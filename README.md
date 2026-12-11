@@ -72,7 +72,7 @@ Each result is a normal sheet plus `corners` (the table, TL-TR-BR-BL) and `photo
 
 ## Sizes (header row)
 
-`headers` (14 columns, `""` = unused) is read from the sheet, printed or handwritten numbers. When the reader is not sure it keeps the usual size for that column and lists it in `aRevisar` with `fila: 0` and `motivo: "talla dudosa"`; show those to the user. Letter sizes (S, M, L) are not supported yet.
+`headers` (14 columns, `""` = unused) is read from the sheet, printed or handwritten numbers. When the reader is not sure it keeps the usual size for that column and lists it in `aRevisar` with `fila: 0` and `motivo: "talla dudosa"`; show those to the user. Sizes can be numbers (6, 8, 38…) or letters (XS, S, M, L, XL, XXL, XXXL), printed or handwritten, even written over correction fluid. A separate small model reads the header row; it ships inside the package and is used automatically (about 325 KB extra).
 
 ## Single numbers
 

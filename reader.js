@@ -242,7 +242,7 @@ export function rectCell(row, col, G) {
 export function crop(rect, row, col, G, variant = 0) { // -> {x: Float32 (32×w) normalizado, w, raw: Uint8 para miniatura}
   let [x0, y0, x1, y1] = rectCell(row, col, G);
   if (variant) { const dx = 0.03 * (x1 - x0), dy = 0.04 * (y1 - y0); x0 += dx; x1 -= dx; y0 += dy; y1 += dy; } // 2º encuadre
-  const w = WIDTHS[col] || 32, H = 32;
+  const talla = row === 0 && typeof col === "number", w = talla ? 64 : WIDTHS[col] || 32, H = 32; // XXL y XXXL no se distinguen en 32 px
   // Cizalle según la inclinación local de las líneas verticales (hoja curvada): las deja rectas como en el entrenamiento.
   const rsr = G?.rs?.[row], k = typeof col === "number" && rsr ? (rsr[col] + rsr[col + 1]) / 2 : col === "total" && rsr ? rsr[14] : 0, yc = G?.yc?.[row] ?? 0;
   const raw = new Uint8ClampedArray(w * H);
@@ -250,7 +250,7 @@ export function crop(rect, row, col, G, variant = 0) { // -> {x: Float32 (32×w)
     const yy = y0 + (j + 0.5) * (y1 - y0) / H - 0.5;
     raw[j * w + i] = sample(rect, x0 + MX + (i + 0.5) * (x1 - x0) / w - 0.5 + k * (yy - yc), yy + MT);
   }
-  return normCrop(raw, w);
+  return talla ? { ...normCrop(raw, w), talla } : normCrop(raw, w);
 }
 
 // Recorte de un número suelto: quad = bordes de la celda (TL, TR, BR, BL en px de la imagen), con los mismos
@@ -443,7 +443,30 @@ export function readCell(L, crop) { // -> {text, conf, cands, lp, T}
   return decodeLogits(o, T, crop.w);
 }
 
-const CHARS = "0123456789,.-"; // clase k (1..) = CHARS[k-1]; la 0 es el blanco de CTC
+const CHARS = "0123456789,.-XSML"; // clase k (1..) = CHARS[k-1]; la 0 es el blanco de CTC. XSML: solo el modelo de tallas
+const TALLAS = ["", "XS", "S", "M", "L", "XL", "XXL", "XXXL", ...Array.from({ length: 59 }, (_, i) => String(i + 2))];
+
+// Modelo de tallas: se elige la más probable entre las tallas que existen (no cualquier combinación de caracteres).
+export function decodeTalla(o, T) {
+  const K = o.length / T, lp = new Float32Array(T * K);
+  for (let t = 0; t < T; t++) {
+    let mx = -Infinity; for (let k = 0; k < K; k++) mx = Math.max(mx, o[k * T + t]);
+    let z = 0; for (let k = 0; k < K; k++) z += Math.exp(o[k * T + t] - mx);
+    for (let k = 0; k < K; k++) lp[t * K + k] = o[k * T + t] - mx - Math.log(z);
+  }
+  const sc = TALLAS.map((text) => ({ text, nll: ctcOne({ lp, T }, text) })).sort((a, b) => a.nll - b.nll), best = sc[0].nll;
+  const conf = 1 / sc.reduce((s, c) => s + Math.exp(best - c.nll), 0);
+  return { text: sc[0].text, conf, cands: sc.slice(0, 8).map((c) => ({ text: c.text, cost: c.nll - best })), lp, T, talla: true };
+}
+
+// Un recorte con el modelo que le toca. `main` y `sizes` son funciones crop -> {o, T}. Sin modelo de tallas, el recorte
+// del encabezado (64 px) se reduce a 32 y lo lee el modelo principal.
+export function decodeCrop(c, main, sizes) {
+  if (c.talla && sizes) { const { o, T } = sizes(c); return decodeTalla(o, T); }
+  if (c.talla) c = normCrop(Uint8ClampedArray.from({ length: 32 * 32 }, (_, i) => { const j = (i / 32 | 0) * 64 + (i % 32) * 2; return (c.raw[j] + c.raw[j + 1]) / 2; }), 32);
+  const { o, T } = main(c);
+  return decodeLogits(o, T, c.w);
+}
 
 // decimals: permite coma, punto y menos (solo modelos que los aprendieron). Sin él, nunca aparecen.
 export function decodeLogits(o, T, w, decimals) {
@@ -542,8 +565,8 @@ export const STD_HEADERS = ["", "", "6", "8", "10", "12", "14", "16", "38", "40"
 // Celda sin tinta en su interior (sin líneas de la rejilla) -> vacía sin pasar por la red.
 // Conservador: basta un trazo corto de ~4 píxeles oscuros para leerla. n = píxeles de tinta vistos (n ≥ 1 en una
 // celda saltada la deja en «revisar»).
-export function isBlank({ raw, w }) {
-  const H = 32, wide = w > 32, x0 = Math.round(w * (wide ? 0.08 : 0.25)), x1 = Math.round(w * (wide ? 0.92 : 0.75));
+export function isBlank({ raw, w, talla }) {
+  const H = 32, wide = w > 32 && !talla, x0 = Math.round(w * (wide ? 0.08 : 0.25)), x1 = Math.round(w * (wide ? 0.92 : 0.75));
   const vals = Array.from(raw).sort((a, b) => a - b), bg = vals[Math.floor(vals.length * 0.8)], th = bg - 35; // 35 y no más: en fotos oscuras la tinta apenas se separa del papel
   // Líneas de la rejilla: filas/columnas oscuras en más del 80 % de la celda (verticales solo cerca de los bordes; ±1 px).
   const lineR = new Uint8Array(H), lineC = new Uint8Array(w);
@@ -613,12 +636,13 @@ export function merge(r1, r2) {
   return r;
 }
 
-export function readSheet(L, gray, corners, loc) {
+export function readSheet(L, gray, corners, loc, Ls) { // Ls: modelo de tallas (opcional)
   const prep = prepareSheet(gray, corners, loc), G = prep.G;
+  const leer = (c) => decodeCrop(c, (x) => netForward(L, x), Ls && ((x) => netForward(Ls, x)));
   return finishSheet(prep, prep.items.map((it) => {
     if (it.skipped) return null;
-    const r = readCell(L, it.crop);
-    return needsSecond(it, r) ? merge(r, readCell(L, crop(prep.rect, it.row, it.col, G, 1))) : r;
+    const r = leer(it.crop);
+    return needsSecond(it, r) ? merge(r, leer(crop(prep.rect, it.row, it.col, G, 1))) : r;
   }), L.conf);
 }
 
@@ -665,6 +689,7 @@ export const nivelOf = (c, conf = CONF) => { // conf: umbrales propios del model
   // desde 30 (bajo eso casi siempre es ruido o un resto de línea).
   if (c.skipped ? c.inkPx >= 1 : c.text === "" && c.inkPx >= 30) return { margen: null, nivel: "revisar", revisar: 1, motivo: "posible tinta" };
   const margen = c.cands?.[1]?.cost ?? Infinity;
+  if (c.talla) return margen >= 4 ? { margen, nivel: "ok", revisar: 0, motivo: "" } : { margen, nivel: "revisar", revisar: 1, motivo: "confianza baja" }; // ≥ 4: 99 % de acierto (medido)
   const th = conf[grpOf(c.col)];
   const nivel = c.skipped || (c.conf >= th.ok && margen >= th.margen) ? "ok" : c.conf < conf.dudosa || margen < conf.margenDudosa ? "dudosa" : "revisar";
   return { margen: Number.isFinite(margen) ? margen : null, nivel, revisar: nivel === "ok" ? 0 : 1, motivo: nivel === "ok" ? "" : nivel === "dudosa" ? "lectura dudosa" : "confianza baja" };
@@ -699,14 +724,18 @@ export function finishSheet({ rect, G, items, loc, ms }, results, conf) {
   // Tallas: se leen del encabezado. Si la lectura no es segura se deja la talla habitual (STD_HEADERS) y se marca
   // para revisar; una columna con cantidades nunca se queda sin talla por una lectura dudosa.
   const tallaCells = Array.from({ length: 14 }, (_, c) => read(0, c)), tallaDudosa = [];
+  const legible = (cell) => (/^(\d{1,2}|XS|S|M|X{0,3}L)$/.test(cell.text) ? cell.text : "");
+  // Hoja con las tallas habituales: si casi todas las columnas coinciden, una que no coincide casi seguro está mal leída.
+  const estandar = tallaCells.filter((cell, c) => STD_HEADERS[c] && legible(cell) === STD_HEADERS[c]).length >= 4;
   const headers = tallaCells.map((cell, c) => {
-    const leida = /^\d{1,2}$/.test(cell.text) ? cell.text : "", std = STD_HEADERS[c];
+    const leida = legible(cell), std = STD_HEADERS[c];
     if (leida === std && leida) return std;
-    if (leida && nivelOf(cell, conf).nivel === "ok") return leida;
-    // La talla habitual también es verosímil en esa celda (típico con tallas encerradas en círculo): sin alarma.
-    if (std && cell.lp && ctcNLL(cell, std) - ctcNLL(cell, cell.text) < 2) return std;
+    // La talla habitual también es verosímil en esa celda (típico con tallas encerradas en círculo o escritas encima): sin alarma.
+    if (std && cell.lp && ctcNLL(cell, std) - ctcNLL(cell, cell.text) < 6) return std;
     const conDatos = q0(c);
     if (!conDatos && (cell.skipped || (!std && !leida))) return ""; // columna vacía
+    if (estandar && std && !cell.skipped) { tallaDudosa.push(cell); return std; }
+    if (leida && nivelOf(cell, conf).nivel === "ok") return leida;
     tallaDudosa.push(cell);
     return std || leida;
   });

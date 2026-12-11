@@ -6,8 +6,8 @@
 // en ~la mitad de tiempo que 4 (medido en un i9 de 16 hilos).
 // En teléfonos y tablets (puntero táctil) el tope es 4: menos memoria y calor.
 const maxWorkers = () => (globalThis.matchMedia?.("(pointer: coarse)").matches ? 4 : 8);
-export function createPool(modelJson, n = Math.max(1, Math.min(maxWorkers(), (globalThis.navigator?.hardwareConcurrency || 2) - 1))) {
-  const ws = Array.from({ length: n }, () => { const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" }); w.postMessage({ model: modelJson }); return w; });
+export function createPool(modelJson, n = Math.max(1, Math.min(maxWorkers(), (globalThis.navigator?.hardwareConcurrency || 2) - 1)), tallasJson) {
+  const ws = Array.from({ length: n }, () => { const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" }); w.postMessage({ model: modelJson, tallas: tallasJson }); return w; });
   let seq = 0;
   return {
     size: n,
@@ -43,7 +43,7 @@ export function createPool(modelJson, n = Math.max(1, Math.min(maxWorkers(), (gl
             feed(w);
           };
           w.addEventListener("message", h);
-          w.postMessage({ id, crops: idx.map((i) => ({ x: crops[i].x, w: crops[i].w })) });
+          w.postMessage({ id, crops: idx.map((i) => { const { x, w: ancho, raw, talla } = crops[i]; return talla ? { x, w: ancho, raw, talla } : { x, w: ancho }; }) });
         };
         ws.forEach(feed);
       });
